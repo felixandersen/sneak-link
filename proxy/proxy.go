@@ -8,7 +8,30 @@ import (
 	"sneak-link/config"
 	"strings"
 	"io"
+	"time"
 )
+
+// noRedirectClient fetches share URLs without following redirects, so a
+// service that answers a valid share with a redirect can be recognised.
+var noRedirectClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// statusOK reports whether code is one of valid, or 200 when valid is empty.
+func statusOK(code int, valid []int) bool {
+	if len(valid) == 0 {
+		return code == http.StatusOK
+	}
+	for _, v := range valid {
+		if code == v {
+			return true
+		}
+	}
+	return false
+}
 
 type ServiceProxy struct {
 	proxy  *httputil.ReverseProxy
@@ -85,21 +108,23 @@ func (sp *ServiceProxy) ValidateShare(sharePath string) (bool, int, error) {
 	}
 
 	switch serviceType.ValidateMethod {
+	case "status":
+		return sp.validateByStatus(sharePath, serviceType.ValidStatuses)
 	case "head":
-		return sp.validateByHead(sharePath)
+		return sp.validateByHead(sharePath, serviceType.ValidStatuses)
 	case "get":
-		return sp.validateByGet(sharePath)
+		return sp.validateByGet(sharePath, serviceType.ValidStatuses)
 	case "immichApi":
 		return sp.validateImmichAPI(sharePath)
 	case "text":
-		return sp.validateByText(sharePath, serviceType.TextForValidShare)
+		return sp.validateByText(sharePath, serviceType.TextForValidShare, serviceType.ValidStatuses)
 	default:
-		return sp.validateByHead(sharePath) // fallback
+		return sp.validateByHead(sharePath, serviceType.ValidStatuses) // fallback
 	}
 }
 
 // validateByHead validates share by making a HEAD request to the share path
-func (sp *ServiceProxy) validateByHead(sharePath string) (bool, int, error) {
+func (sp *ServiceProxy) validateByHead(sharePath string, validStatuses []int) (bool, int, error) {
 	shareURL := sp.target.ResolveReference(&url.URL{Path: sharePath})
 
 	resp, err := http.Head(shareURL.String())
@@ -108,11 +133,11 @@ func (sp *ServiceProxy) validateByHead(sharePath string) (bool, int, error) {
 	}
 	defer resp.Body.Close()
 
-	return resp.StatusCode == http.StatusOK, resp.StatusCode, nil
+	return statusOK(resp.StatusCode, validStatuses), resp.StatusCode, nil
 }
 
 // validateByText validates share by checking for specific text in the response body
-func (sp *ServiceProxy) validateByText(sharePath string, TextForValidShare []string) (bool, int, error) {
+func (sp *ServiceProxy) validateByText(sharePath string, TextForValidShare []string, validStatuses []int) (bool, int, error) {
 	shareURL := sp.target.ResolveReference(&url.URL{Path: sharePath})
 	resp, err := http.Get(shareURL.String())
 	if err != nil {
@@ -129,7 +154,7 @@ func (sp *ServiceProxy) validateByText(sharePath string, TextForValidShare []str
 
 	for _, s := range TextForValidShare {
 		if strings.Contains(bodyString, s) {
-			return resp.StatusCode == http.StatusOK, resp.StatusCode, nil
+			return statusOK(resp.StatusCode, validStatuses), resp.StatusCode, nil
 		}
 	}
 
@@ -137,7 +162,7 @@ func (sp *ServiceProxy) validateByText(sharePath string, TextForValidShare []str
     }
 
 // validateByGet validates share by making a full GET request to the share path
-func (sp *ServiceProxy) validateByGet(sharePath string) (bool, int, error) {
+func (sp *ServiceProxy) validateByGet(sharePath string, validStatuses []int) (bool, int, error) {
 	shareURL := sp.target.ResolveReference(&url.URL{Path: sharePath})
 	
 	resp, err := http.Get(shareURL.String())
@@ -146,7 +171,22 @@ func (sp *ServiceProxy) validateByGet(sharePath string) (bool, int, error) {
 	}
 	defer resp.Body.Close()
 
-	return resp.StatusCode == http.StatusOK, resp.StatusCode, nil
+	return statusOK(resp.StatusCode, validStatuses), resp.StatusCode, nil
+}
+
+// validateByStatus validates a share by its status code alone, without
+// following redirects: valid when the status is one of validStatuses.
+func (sp *ServiceProxy) validateByStatus(sharePath string, validStatuses []int) (bool, int, error) {
+	shareURL := sp.target.ResolveReference(&url.URL{Path: sharePath})
+
+	resp, err := noRedirectClient.Get(shareURL.String())
+	if err != nil {
+		return false, 0, err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+
+	return statusOK(resp.StatusCode, validStatuses), resp.StatusCode, nil
 }
 
 // validateImmichAPI validates Immich share by calling the API endpoint
