@@ -3,7 +3,7 @@
 A lightweight, open‑source tool for secure link-based access control with **built-in observability and monitoring features**.  
 After verifying a URL "knock" on a shared link, Sneak Link issues a cookie that grants access to a protected service. No IP whitelisting required.
 
-**Supports NextCloud, Immich, Paperless-ngx, Seafile and Photoprism**, with extensible architecture for additional services.
+**Supports NextCloud, Immich, Paperless-ngx, Seafile and Photoprism**, plus any number of [custom services](#custom-services) configured through environment variables.
 
 ## Key features
 
@@ -143,6 +143,7 @@ That's it!
 | `SEAFILE_URL` | No* | - | Seafile instance URL |
 | `PAPERLESS_URL` | No* | - | Paperless-ngx instance URL |
 | `PHOTOPRISM_URL` | No* | - | Photoprism instance URL |
+| `CUSTOM_<NAME>_URL` | No* | - | A custom service; see [Custom services](#custom-services) |
 | `SIGNING_KEY` | Yes | - | Secret key for signing authentication tokens |
 | `LISTEN_PORT` | No | 8080 | Port for the HTTP server |
 | `COOKIE_MAX_AGE` | No | 86400 | Cookie expiration time in seconds |
@@ -154,7 +155,41 @@ That's it!
 | `DB_PATH` | No | /data/sneak-link.db | SQLite database path for metrics storage |
 | `METRICS_RETENTION_DAYS` | No | 30 | Data retention period in days |
 
-*At least one service URL must be configured
+*At least one service URL must be configured. Each service needs its own hostname, since requests are routed by `Host` header.
+
+### Custom services
+
+Any web app whose share links live under a known path prefix can be protected without code changes. Define one group of variables per service. `<NAME>` is uppercase letters and digits only, and its lowercase form is the service's label in logs, metrics and the dashboard. You can define as many groups as you like.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `CUSTOM_<NAME>_URL` | Yes | - | Service URL; its hostname is the routing key |
+| `CUSTOM_<NAME>_SHARE_PATHS` | Yes | - | Comma-separated path prefixes that count as share knocks, e.g. `/s/,/share/` |
+| `CUSTOM_<NAME>_VALIDATE_METHOD` | No | `status` | How a knock is checked against the service: `status`, `head`, `get` or `text` |
+| `CUSTOM_<NAME>_VALID_STATUSES` | No | `200` | Comma-separated status codes that mean "valid share" |
+| `CUSTOM_<NAME>_FULL_ACCESS_AFTER_KNOCK` | No | `true` | `true`: a valid knock sets a cookie that grants access to the whole app. `false`: only share paths are ever proxied |
+| `CUSTOM_<NAME>_TEXT_FOR_VALID_SHARE` | With `text` | - | Comma-separated strings; the share is valid if the response body contains any of them |
+
+Validation methods:
+
+- `status`: `GET` the share path **without following redirects** and accept it if the status is in `VALID_STATUSES`. Use this for apps that answer a valid link with a redirect (set `VALID_STATUSES=302`).
+- `head` / `get`: `HEAD` / `GET` the share path, following redirects, and check the final status.
+- `text`: `GET` the share path and look for one of `TEXT_FOR_VALID_SHARE` in the body, for apps that return 200 even for missing shares.
+
+Example: one app that redirects valid share links, and one that needs a body check:
+
+```bash
+CUSTOM_VIEWER_URL=https://viewer.yourdomain.com
+CUSTOM_VIEWER_SHARE_PATHS=/s/
+CUSTOM_VIEWER_VALID_STATUSES=302
+
+CUSTOM_WIKI_URL=https://wiki.yourdomain.com
+CUSTOM_WIKI_SHARE_PATHS=/share/
+CUSTOM_WIKI_VALIDATE_METHOD=text
+CUSTOM_WIKI_TEXT_FOR_VALID_SHARE=shared-page
+```
+
+Sneak Link refuses to start if a `CUSTOM_*` variable is misspelled, a name clashes with a built-in service, or two services share a hostname.
 
 ### Observability endpoints
 
